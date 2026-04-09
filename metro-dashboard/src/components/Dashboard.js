@@ -4,7 +4,8 @@ import TrainTable  from "./TrainTable";
 import ScoreChart  from "./ScoreChart";
 import DepotMap    from "./DepotMap";
 import RiskChart   from "./RiskChart";
-import WhatIfPanel from "./WhatIfPanel";
+import WhatIfPanel  from "./WhatIfPanel";
+import ExplainPanel from "./ExplainPanel";
 
 const API     = "http://127.0.0.1:8000";
 const FILTERS = ["ALL", "SERVICE", "STANDBY", "IBL"];
@@ -23,7 +24,7 @@ export default function Dashboard() {
   const [depot,   setDepot]   = useState([]);
   const [alerts,  setAlerts]  = useState([]);
   const [filter,  setFilter]  = useState("ALL");
-  const [tab,     setTab]     = useState("induction");  // induction | alerts | whatif
+  const [tab,     setTab]     = useState("induction");
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(null);
 
@@ -58,13 +59,14 @@ export default function Dashboard() {
           </div>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-          {["induction", "alerts", "whatif"].map(t => (
+          {["induction", "alerts", "explain", "whatif"].map(t => (
             <button key={t} onClick={() => setTab(t)} style={{
               ...TAB(tab === t),
               borderRadius: 6, padding: "6px 16px",
             }}>
               {t === "induction" ? "Induction List"
                : t === "alerts"  ? `Alerts ${alerts.length > 0 ? `(${alerts.length})` : ""}`
+               : t === "explain" ? "AI Explain"
                : "What-If"}
             </button>
           ))}
@@ -150,6 +152,9 @@ export default function Dashboard() {
                 ))}
               </div>
             )}
+
+            {/* EXPLAIN TAB */}
+            {tab === "explain" && <ExplainPanel />}
 
             {/* WHAT-IF TAB */}
             {tab === "whatif" && (

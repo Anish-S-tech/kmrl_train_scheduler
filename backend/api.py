@@ -185,6 +185,15 @@ def get_ai_decisions():
     return pd.read_csv("data/ai_decisions.csv").fillna("").to_dict(orient="records")
 
 
+@app.get("/ai-explanations", summary="SHAP-based natural language explanations per rake")
+def get_ai_explanations():
+    exp = pd.read_csv("data/shap_explanations.csv")[
+        ["train_id", "train_code", "depot", "final_decision",
+         "service_prob", "summary", "positive_factors",
+         "negative_factors", "top_positive", "top_negative"]
+    ]
+    return exp.fillna("").to_dict(orient="records")
+
 @app.get("/ml", summary="ML failure risk predictions")
 def get_ml():
     return pd.read_csv("data/ml_predictions.csv").fillna("").to_dict(orient="records")
