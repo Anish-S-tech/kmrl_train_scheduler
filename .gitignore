@@ -1,0 +1,43 @@
+# ── Python ──────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+env/
+.env
+
+# ── Generated data (run synthetic_data.py to recreate) ──
+backend/data/*.csv
+backend/data/*.png
+backend/data/*.pkl
+
+# ── Node / React ─────────────────────────────────────────
+metro-dashboard/node_modules/
+metro-dashboard/build/
+metro-dashboard/.pnp
+metro-dashboard/.pnp.js
+metro-dashboard/coverage/
+
+# ── Logs ─────────────────────────────────────────────────
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ── OS ───────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── IDE ──────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
