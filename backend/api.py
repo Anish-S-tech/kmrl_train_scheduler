@@ -180,6 +180,11 @@ def get_alerts():
     return alerts.fillna("").to_dict(orient="records")
 
 
+@app.get("/ai-decisions", summary="AI model induction decisions")
+def get_ai_decisions():
+    return pd.read_csv("data/ai_decisions.csv").fillna("").to_dict(orient="records")
+
+
 @app.get("/ml", summary="ML failure risk predictions")
 def get_ml():
     return pd.read_csv("data/ml_predictions.csv").fillna("").to_dict(orient="records")
