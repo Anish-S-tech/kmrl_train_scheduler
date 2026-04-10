@@ -194,7 +194,139 @@ def get_ai_explanations():
     ]
     return exp.fillna("").to_dict(orient="records")
 
-@app.get("/ml", summary="ML failure risk predictions")
+
+@app.post("/ai-simulate", summary="Re-run AI model on scenario-modified data")
+def ai_simulate(req: SimRequest):
+    import joblib
+    from collections import deque
+
+    ai_model = joblib.load("data/ai_decision_model.pkl")
+    meta     = joblib.load("data/model_meta.pkl")
+    FEATS    = meta["features"]
+
+    # Rebuild feature table
+    ts_  = pd.read_csv("data/trainsets.csv")
+    fi_  = pd.read_csv("data/fitness.csv")
+    jc_  = pd.read_csv("data/job_cards.csv")
+    mi_  = pd.read_csv("data/mileage.csv")
+    cl_  = pd.read_csv("data/cleaning.csv")
+    br_  = pd.read_csv("data/branding.csv")
+    st_  = pd.read_csv("data/stabling.csv")
+    ml_  = pd.read_csv("data/ml_predictions.csv")[["train_id", "risk_probability", "rul_days"]]
+
+    fit_ok = (fi_.groupby("train_id")["status"]
+              .apply(lambda x: 0 if "EXPIRED" in x.values else 1)
+              .reset_index(name="fitness_ok"))
+    ibl    = (jc_.groupby("train_id")["ibl_hold"]
+              .any().astype(int).reset_index(name="ibl_hold"))
+    crit   = (jc_[(jc_["priority"] == "CRITICAL") & (jc_["status"] == "OPEN")]
+              .groupby("train_id").size().reset_index(name="critical_jobs"))
+    opn    = (jc_[jc_["status"] == "OPEN"]
+              .groupby("train_id").size().reset_index(name="open_jobs"))
+    cl_["clean_flag"] = cl_["cleaning_status"].map({"COMPLETED": 1, "SCHEDULED": 0, "MISSED": -1})
+
+    def _g(n, b=3):
+        g, prev = {}, "ENTRY"
+        for t in range(1, n+1):
+            tn = f"T{t}"; g.setdefault(prev, []).append(tn); g.setdefault(tn, [])
+            for bv in range(1, b+1):
+                bn = f"T{t}_B{bv}"; g[tn].append(bn); g[bn] = []
+            prev = tn
+        return g
+
+    GR = {"DepotA": _g(5), "DepotB": _g(4)}
+
+    def _h(graph, target):
+        vis = {"ENTRY"}; q = deque([("ENTRY", 0)])
+        while q:
+            node, d = q.popleft()
+            for nb in graph.get(node, []):
+                if nb == target: return d + 1
+                if nb not in vis: vis.add(nb); q.append((nb, d+1))
+        return 9
+
+    st_["slot"]          = st_.apply(lambda r: f"T{r['track']}_B{r['bay']}", axis=1)
+    st_["shunting_hops"] = st_.apply(lambda r: _h(GR.get(r["depot"], GR["DepotA"]), r["slot"]), axis=1)
+
+    base = (ts_[["train_id", "train_code", "depot"]]
+            .merge(fit_ok, on="train_id")
+            .merge(ibl,    on="train_id", how="left")
+            .merge(crit,   on="train_id", how="left")
+            .merge(opn,    on="train_id", how="left")
+            .merge(mi_[["train_id", "km_today", "cumulative_km",
+                         "bogie_km_since_overhaul", "brake_pad_km_remaining"]], on="train_id")
+            .merge(cl_[["train_id", "clean_flag", "manpower_sufficient"]], on="train_id")
+            .merge(br_[["train_id", "brand_priority", "sla_breach_risk",
+                         "sla_hours_remaining", "must_induct"]], on="train_id")
+            .merge(st_[["train_id", "shunting_hops", "slot"]], on="train_id")
+            .merge(ml_, on="train_id", how="left")
+            .fillna(0))
+
+    def _enrich(d):
+        d = d.copy()
+        d["sla_num"]        = d["sla_breach_risk"].map({"LOW": 0, "MEDIUM": 1, "HIGH": 2}).fillna(0)
+        d["manpower_ok"]    = d["manpower_sufficient"].astype(int)
+        d["km_deviation"]   = (d["cumulative_km"] - d["cumulative_km"].mean()).abs()
+        d["bogie_wear_pct"] = (d["bogie_km_since_overhaul"] / 10000).clip(0, 1)
+        d["brake_wear_pct"] = (1 - d["brake_pad_km_remaining"] / 4000).clip(0, 1)
+        return d
+
+    base = _enrich(base)
+
+    # Apply changes
+    sim = base.copy()
+    for c in [ch.dict() for ch in req.changes]:
+        mask = sim["train_id"] == c["train_id"]
+        t    = c["type"]
+        if   t == "failure":         sim.loc[mask, "fitness_ok"]       = 0
+        elif t == "restore":         sim.loc[mask, "fitness_ok"]       = 1
+        elif t == "cleaning_missed": sim.loc[mask, "clean_flag"]       = -1
+        elif t == "cleaning_done":   sim.loc[mask, "clean_flag"]       = 1
+        elif t == "high_mileage":    sim.loc[mask, "cumulative_km"]    += 5_000
+        elif t == "critical_job":    sim.loc[mask, "critical_jobs"]    += 1
+        elif t == "job_resolved":    sim.loc[mask, "critical_jobs"]    = 0
+        elif t == "brand_boost":     sim.loc[mask, "brand_priority"]   = 5
+        elif t == "brand_drop":      sim.loc[mask, "brand_priority"]   = 1
+        elif t == "increase_risk":   sim.loc[mask, "risk_probability"] = (
+            sim.loc[mask, "risk_probability"].clip(upper=0.7) + 0.3).clip(upper=1.0)
+        elif t == "high_usage":      sim.loc[mask, "cumulative_km"]    += 5_000
+    sim = _enrich(sim)
+
+    base_prob = ai_model.predict_proba(base[FEATS])[:, 1]
+    sim_prob  = ai_model.predict_proba(sim[FEATS])[:, 1]
+
+    def _decide(probs, df_):
+        dec = ["STANDBY"] * len(df_)
+        rows = df_.reset_index(drop=True)
+        for i, row in rows.iterrows():
+            if row["fitness_ok"] == 0 or row["ibl_hold"] == 1:
+                dec[i] = "IBL"
+        ranked = sorted([i for i, d in enumerate(dec) if d == "STANDBY"],
+                        key=lambda i: -probs[i])
+        for i in ranked[:15]:
+            dec[i] = "SERVICE"
+        return dec
+
+    base_dec = _decide(base_prob, base)
+    sim_dec  = _decide(sim_prob,  sim)
+
+    result = []
+    for i, row in sim.reset_index(drop=True).iterrows():
+        result.append({
+            "train_id":      int(row["train_id"]),
+            "train_code":    row["train_code"],
+            "depot":         row["depot"],
+            "base_prob":     round(float(base_prob[i]), 3),
+            "sim_prob":      round(float(sim_prob[i]),  3),
+            "prob_delta":    round(float(sim_prob[i]) - float(base_prob[i]), 3),
+            "base_decision": base_dec[i],
+            "new_decision":  sim_dec[i],
+            "changed":       base_dec[i] != sim_dec[i],
+        })
+    result.sort(key=lambda r: -r["sim_prob"])
+    return result
+
+
 def get_ml():
     return pd.read_csv("data/ml_predictions.csv").fillna("").to_dict(orient="records")
 
